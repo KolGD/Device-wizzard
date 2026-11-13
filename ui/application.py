@@ -20,5 +20,10 @@ class DeviceWizardApplication(Adw.Application):
         window.present()
 
 
-app = DeviceWizardApplication()
-app.run(None)
+def main():
+    app = DeviceWizardApplication()
+    return app.run(None)
+
+
+if __name__ == "__main__":
+    main()

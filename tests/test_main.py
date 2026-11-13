@@ -20,7 +20,6 @@ class MainTests(unittest.TestCase):
             main_module = importlib.import_module("main")
             importlib.reload(main_module)
 
-        # Restore imported function references after the scanner patches end.
         importlib.reload(main_module)
         pci_scan.assert_not_called()
         usb_scan.assert_not_called()

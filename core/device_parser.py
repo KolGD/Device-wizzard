@@ -3,7 +3,6 @@ import re
 from core.device_info import get_device_info
 
 
-# The PCI class and revision must not be mistaken for the vendor:device ID.
 PCI_DEVICE_PATTERN = re.compile(
     r"^(?P<address>(?:[0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\.[0-7])"
     r"\s+[^:]+:\s*(?P<name>.*?)\s*"
@@ -27,7 +26,6 @@ def parse_pci_devices(raw_output):
             continue
 
         if not line[0].isspace():
-            # Reset here so a malformed header cannot inherit the previous device.
             current_device = None
             match = PCI_DEVICE_PATTERN.match(line)
             if match is None:
@@ -73,7 +71,6 @@ def enrich_devices(devices, device_type):
         device["manufacturer"] = info["manufacturer"]
         device["type"] = info["type"]
 
-        # A failed database lookup must not erase the name from lspci/lsusb.
         if info["name"] and info["name"] != "Unknown":
             device["name"] = info["name"]
         elif not device.get("name"):

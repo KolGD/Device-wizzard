@@ -59,7 +59,6 @@ def _find_names(device_id, database_paths):
 
         parts = stripped.split(None, 1)
 
-        # Manufacturer rows have no indentation; the next row ends this block.
         if not line[0].isspace():
             if inside_vendor:
                 break
@@ -68,7 +67,6 @@ def _find_names(device_id, database_paths):
                 inside_vendor = True
             continue
 
-        # Two tabs mark PCI subsystems or USB interfaces, not device names.
         if inside_vendor and line.startswith("\t") and not line.startswith("\t\t"):
             if len(parts) == 2 and parts[0].lower() == product_id:
                 return vendor_name, parts[1].strip()

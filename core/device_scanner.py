@@ -6,11 +6,10 @@ SCAN_TIMEOUT = 10
 
 
 class DeviceScanError(RuntimeError):
-    """Не удалось получить список устройств системной командой."""
+    """The device list could not be retrieved with a system command."""
 
 
 def _run_scan(command):
-    # Парсер ожидает английские подписи, например "Kernel driver in use".
     environment = os.environ.copy()
     environment["LC_ALL"] = "C"
     command_name = command[0]
@@ -25,22 +24,22 @@ def _run_scan(command):
         )
     except FileNotFoundError as error:
         raise DeviceScanError(
-            f"Команда {command_name} не найдена. Установите пакет "
-            f"{'pciutils' if command_name == 'lspci' else 'usbutils'}."
+            f"Command {command_name} was not found. Install the "
+            f"{'pciutils' if command_name == 'lspci' else 'usbutils'} package."
         ) from error
     except subprocess.TimeoutExpired as error:
         raise DeviceScanError(
-            f"Команда {command_name} не завершилась за {SCAN_TIMEOUT} секунд."
+            f"Command {command_name} did not finish within {SCAN_TIMEOUT} seconds."
         ) from error
     except OSError as error:
         raise DeviceScanError(
-            f"Не удалось запустить команду {command_name}: {error}"
+            f"Could not start command {command_name}: {error}"
         ) from error
 
     if result.returncode != 0:
-        details = result.stderr.strip() or "Причина не указана."
+        details = result.stderr.strip() or "No reason was provided."
         raise DeviceScanError(
-            f"Команда {command_name} завершилась с кодом "
+            f"Command {command_name} exited with code "
             f"{result.returncode}: {details}"
         )
 

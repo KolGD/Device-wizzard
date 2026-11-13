@@ -25,8 +25,12 @@ class MainWindow(Adw.ApplicationWindow):
         title.add_css_class("title-1")
 
         scan_button = Gtk.Button(label="Scan Devices")
+        scan_button.connect("clicked", self.on_scan_clicked)
 
         content.append(title)
         content.append(scan_button)
 
         self.set_content(content)
+
+    def on_scan_clicked(self, button):
+        print("Scan button clicked")
