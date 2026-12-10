@@ -9,6 +9,7 @@ class DeviceParserTests(unittest.TestCase):
         output = (
             "0000:00:02.0 VGA compatible controller [0300]: "
             "Intel Corporation Graphics [8086:1234] (rev 04)\n"
+            "\tSubsystem: Lenovo Device [17AA:3D06]\n"
             "\tKernel driver in use: i915\n"
             "\tKernel modules: i915\n"
         )
@@ -20,6 +21,10 @@ class DeviceParserTests(unittest.TestCase):
         self.assertEqual(devices[0]["id"], "8086:1234")
         self.assertEqual(devices[0]["name"], "Intel Corporation Graphics")
         self.assertEqual(devices[0]["driver"], "i915")
+        self.assertEqual(devices[0]["class_name"], "VGA compatible controller")
+        self.assertEqual(devices[0]["class_id"], "0300")
+        self.assertEqual(devices[0]["subsystem_name"], "Lenovo Device")
+        self.assertEqual(devices[0]["subsystem_id"], "17aa:3d06")
 
     def test_malformed_pci_header_does_not_attach_its_driver_to_previous_device(self):
         output = (
@@ -86,6 +91,43 @@ class DeviceParserTests(unittest.TestCase):
             result = device_parser.enrich_devices(devices, "PCI")
 
         self.assertEqual(result[0]["name"], "Example graphics controller")
+
+    def test_enrichment_fills_missing_usb_names_for_matching_device_only(self):
+        devices = device_parser.parse_usb_devices(
+            "Bus 001 Device 009: ID 1234:abcd Example Vendor\n"
+            "Bus 001 Device 010: ID 1234:abce\n"
+        )
+        info = {"name": "Unknown", "manufacturer": "Unknown", "type": "USB"}
+        details = {("001", "009", "1234:abcd"): {
+            "name": "USB Camera",
+            "manufacturer": "Example Vendor",
+            "driver_versions": {"uvcvideo": "1.1.1"},
+        }, ("001", "010", "1234:ffff"): {
+            "name": "Other device",
+            "manufacturer": "Other vendor",
+            "driver_versions": {"usbhid": None},
+        }}
+        with (
+            patch.object(device_parser, "get_device_info", return_value=info),
+            patch.object(device_parser, "read_usb_details", return_value=details),
+        ):
+            first, second = device_parser.enrich_devices(devices, "USB")
+
+        self.assertEqual(first["name"], "USB Camera")
+        self.assertEqual(first["manufacturer"], "Example Vendor")
+        self.assertEqual(first["driver"], "uvcvideo")
+        self.assertEqual(second["name"], "Unknown")
+        self.assertEqual(second["manufacturer"], "Unknown")
+        self.assertIsNone(second["driver"])
+
+    def test_enrichment_uses_pci_class_when_no_model_is_known(self):
+        output = "00:00.0 Host bridge [0600]: Intel Corporation Device [8086:462b]"
+        devices = device_parser.parse_pci_devices(output)
+        info = {"name": "Unknown", "manufacturer": "Intel Corporation", "type": "PCI"}
+        with patch.object(device_parser, "get_device_info", return_value=info):
+            result = device_parser.enrich_devices(devices, "PCI")
+
+        self.assertEqual(result[0]["name"], "Host bridge")
 
 
 if __name__ == "__main__":
