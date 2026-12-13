@@ -44,34 +44,43 @@ def _read_database(database_paths):
     return []
 
 
-def _find_names(device_id, database_paths):
-    vendor_id, product_id = _split_device_id(device_id)
-    if not vendor_id:
-        return "Unknown", "Unknown"
-
-    vendor_name = "Unknown"
-    inside_vendor = False
+def _find_many_names(ids, database_paths):
+    wanted = {(vendor, product) for vendor, product in ids if vendor}
+    vendors_left = {vendor for vendor, _ in wanted}
+    vendors = {}
+    products = {}
+    current_vendor = None
+    if not vendors_left:
+        return vendors, products
 
     for line in _read_database(database_paths):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
 
-        parts = stripped.split(None, 1)
-
         if not line[0].isspace():
-            if inside_vendor:
+            if not vendors_left:
                 break
-            if len(parts) == 2 and parts[0].lower() == vendor_id:
-                vendor_name = parts[1].strip()
-                inside_vendor = True
-            continue
+            parts = stripped.split(None, 1)
+            current_vendor = parts[0].lower()
+            if current_vendor in vendors_left and len(parts) == 2:
+                vendors[current_vendor] = parts[1]
+                vendors_left.remove(current_vendor)
+            else:
+                current_vendor = None
+        elif current_vendor and line.startswith("\t") and not line.startswith("\t\t"):
+            parts = stripped.split(None, 1)
+            key = current_vendor, parts[0].lower()
+            if key in wanted and len(parts) == 2:
+                products.setdefault(key, parts[1])
 
-        if inside_vendor and line.startswith("\t") and not line.startswith("\t\t"):
-            if len(parts) == 2 and parts[0].lower() == product_id:
-                return vendor_name, parts[1].strip()
+    return vendors, products
 
-    return vendor_name, "Unknown"
+
+def _find_names(device_id, database_paths):
+    key = _split_device_id(device_id)
+    vendors, products = _find_many_names([key], database_paths)
+    return vendors.get(key[0], "Unknown"), products.get(key, "Unknown")
 
 
 def find_vendor_name(device_id, database_path):
@@ -100,17 +109,27 @@ def get_usb_device_name(device_id):
 
 
 def get_device_info(device_id, device_type):
-    if device_type == "PCI":
-        manufacturer, name = _find_names(device_id, PCI_DATABASE_PATHS)
-    elif device_type == "USB":
-        manufacturer, name = _find_names(device_id, USB_DATABASE_PATHS)
-    else:
-        manufacturer = "Unknown"
-        name = "Unknown"
+    return get_devices_info([device_id], device_type)[0]
 
-    return {
-        "id": device_id,
-        "manufacturer": manufacturer,
-        "name": name,
-        "type": device_type,
-    }
+
+def get_devices_info(device_ids, device_type):
+    """Look up all requested devices in order using one read of the ID database."""
+    if device_type == "PCI":
+        database_paths = PCI_DATABASE_PATHS
+    elif device_type == "USB":
+        database_paths = USB_DATABASE_PATHS
+    else:
+        database_paths = ()
+
+    device_ids = list(device_ids)
+    keys = [_split_device_id(device_id) for device_id in device_ids]
+    vendors, products = _find_many_names(keys, database_paths)
+    return [
+        {
+            "id": device_id,
+            "manufacturer": vendors.get(key[0], "Unknown"),
+            "name": products.get(key, "Unknown"),
+            "type": device_type,
+        }
+        for device_id, key in zip(device_ids, keys)
+    ]

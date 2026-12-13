@@ -41,7 +41,6 @@ class MainTests(unittest.TestCase):
                 "scan_usb_devices",
                 return_value="Bus 001 Device 002: ID 046d:c534 USB Receiver\n",
             ) as usb_scan,
-            patch.object(main_module, "enrich_devices", side_effect=lambda devices, _: devices),
             redirect_stdout(stdout),
             redirect_stderr(stderr),
         ):
@@ -50,9 +49,25 @@ class MainTests(unittest.TestCase):
         self.assertEqual(exit_code, 1)
         usb_scan.assert_called_once_with()
         self.assertIn("Found 1 USB devices", stdout.getvalue())
-        self.assertIn("USB Receiver", stdout.getvalue())
+        self.assertIn("046d:c534", stdout.getvalue())
         self.assertNotIn("Found 0 PCI devices", stdout.getvalue())
         self.assertIn("PCI unavailable", stderr.getvalue())
+
+    def test_unrecognized_pci_output_is_a_failure_but_empty_usb_output_is_valid(self):
+        main_module = importlib.import_module("main")
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            patch.object(main_module, "scan_pci_devices", return_value="Unexpected format\n"),
+            patch.object(main_module, "scan_usb_devices", return_value="\n"),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            exit_code = main_module.main()
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(stdout.getvalue(), "Found 0 USB devices\n")
+        self.assertIn("Scanning failed: PCI: Could not read the device list", stderr.getvalue())
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from core import device_parser
+from core.device_scanner import DeviceScanError
 
 
 class DeviceParserTests(unittest.TestCase):
@@ -62,6 +63,28 @@ class DeviceParserTests(unittest.TestCase):
         self.assertEqual(device_parser.parse_pci_devices("\n \n"), [])
         self.assertEqual(device_parser.parse_usb_devices("\n \n"), [])
 
+    def test_scan_rejects_an_incomplete_device_list_but_ignores_diagnostics(self):
+        for bus, parse, valid, broken in (
+            (
+                "PCI", device_parser.parse_pci_devices,
+                "00:02.0 VGA compatible controller [0300]: Graphics [8086:1234]",
+                "00:14.0 USB controller [0c03]: Missing device ID",
+            ),
+            (
+                "USB", device_parser.parse_usb_devices,
+                "Bus 001 Device 002: ID 046d:c534 USB Receiver",
+                "Bus 001 Device 003: ID invalid",
+            ),
+        ):
+            with self.subTest(bus=bus):
+                output = f"{valid}\nA diagnostic line\n"
+                devices = device_parser.collect_devices(bus, lambda: output, parse)
+                self.assertEqual(len(devices), 1)
+
+                output += f"{broken}\n"
+                with self.assertRaisesRegex(DeviceScanError, f"{bus} device on line 3"):
+                    device_parser.collect_devices(bus, lambda: output, parse)
+
     def test_enrichment_preserves_original_name_when_lookup_has_no_name(self):
         for missing_name in ("Unknown", "", None):
             with self.subTest(name=missing_name):
@@ -72,7 +95,7 @@ class DeviceParserTests(unittest.TestCase):
                     "manufacturer": "Logitech, Inc.",
                     "type": "USB",
                 }
-                with patch.object(device_parser, "get_device_info", return_value=info):
+                with patch.object(device_parser, "get_devices_info", return_value=[info]):
                     result = device_parser.enrich_devices(devices, "USB")
 
                 self.assertEqual(result[0]["name"], "Logitech USB Receiver")
@@ -87,7 +110,7 @@ class DeviceParserTests(unittest.TestCase):
             "manufacturer": "Intel Corporation",
             "type": "PCI",
         }
-        with patch.object(device_parser, "get_device_info", return_value=info):
+        with patch.object(device_parser, "get_devices_info", return_value=[info]):
             result = device_parser.enrich_devices(devices, "PCI")
 
         self.assertEqual(result[0]["name"], "Example graphics controller")
@@ -108,7 +131,7 @@ class DeviceParserTests(unittest.TestCase):
             "driver_versions": {"usbhid": None},
         }}
         with (
-            patch.object(device_parser, "get_device_info", return_value=info),
+            patch.object(device_parser, "get_devices_info", return_value=[info, info]),
             patch.object(device_parser, "read_usb_details", return_value=details),
         ):
             first, second = device_parser.enrich_devices(devices, "USB")
@@ -124,7 +147,7 @@ class DeviceParserTests(unittest.TestCase):
         output = "00:00.0 Host bridge [0600]: Intel Corporation Device [8086:462b]"
         devices = device_parser.parse_pci_devices(output)
         info = {"name": "Unknown", "manufacturer": "Intel Corporation", "type": "PCI"}
-        with patch.object(device_parser, "get_device_info", return_value=info):
+        with patch.object(device_parser, "get_devices_info", return_value=[info]):
             result = device_parser.enrich_devices(devices, "PCI")
 
         self.assertEqual(result[0]["name"], "Host bridge")

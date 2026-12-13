@@ -1,11 +1,13 @@
 import re
 
-from core.device_info import get_device_info
-from core.device_scanner import read_pci_driver, read_usb_details
+from core.device_info import get_devices_info
+from core.device_scanner import DeviceScanError, read_pci_driver, read_usb_details
 
 
+PCI_ADDRESS = r"(?:[0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]"
+PCI_DEVICE_PREFIX = re.compile(rf"^{PCI_ADDRESS}(?:\s|$)", re.IGNORECASE)
 PCI_DEVICE_PATTERN = re.compile(
-    r"^(?P<address>(?:[0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\.[0-7])"
+    rf"^(?P<address>{PCI_ADDRESS})"
     r"\s+(?P<class_name>.+?)\s+\[(?P<class_id>[0-9a-f]{4})\]:\s*"
     r"(?P<name>.*?)\s*"
     r"\[(?P<id>[0-9a-f]{4}:[0-9a-f]{4})\]",
@@ -17,18 +19,20 @@ PCI_SUBSYSTEM_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+USB_BUS_PREFIX = r"Bus\s+(?P<bus>[0-9]+)"
+USB_DEVICE_PREFIX = re.compile(rf"^{USB_BUS_PREFIX}(?:\s|$)", re.IGNORECASE)
 USB_DEVICE_PATTERN = re.compile(
-    r"^Bus\s+(?P<bus>\d+)\s+Device\s+(?P<device>\d+):\s+"
+    rf"^{USB_BUS_PREFIX}\s+Device\s+(?P<device>[0-9]+):\s+"
     r"ID\s+(?P<id>[0-9a-f]{4}:[0-9a-f]{4})(?:\s+(?P<name>.*))?$",
     re.IGNORECASE,
 )
 
 
-def parse_pci_devices(raw_output):
+def parse_pci_devices(raw_output, *, strict=False):
     devices = []
     current_device = None
 
-    for line in raw_output.splitlines():
+    for line_number, line in enumerate(raw_output.splitlines(), start=1):
         if not line.strip():
             continue
 
@@ -36,6 +40,8 @@ def parse_pci_devices(raw_output):
             current_device = None
             match = PCI_DEVICE_PATTERN.match(line)
             if match is None:
+                if strict and PCI_DEVICE_PREFIX.match(line):
+                    raise DeviceScanError(f"Could not read the PCI device on line {line_number}.")
                 continue
 
             current_device = {
@@ -59,12 +65,15 @@ def parse_pci_devices(raw_output):
     return devices
 
 
-def parse_usb_devices(raw_output):
+def parse_usb_devices(raw_output, *, strict=False):
     devices = []
 
-    for line in raw_output.splitlines():
-        match = USB_DEVICE_PATTERN.fullmatch(line.strip())
+    for line_number, line in enumerate(raw_output.splitlines(), start=1):
+        line = line.strip()
+        match = USB_DEVICE_PATTERN.fullmatch(line)
         if match is None:
+            if strict and USB_DEVICE_PREFIX.match(line):
+                raise DeviceScanError(f"Could not read the USB device on line {line_number}.")
             continue
 
         devices.append({
@@ -79,8 +88,8 @@ def parse_usb_devices(raw_output):
 
 def enrich_devices(devices, device_type):
     usb_details = read_usb_details() if device_type == "USB" and devices else {}
-    for device in devices:
-        info = get_device_info(device["id"], device_type)
+    database_info = get_devices_info((device["id"] for device in devices), device_type)
+    for device, info in zip(devices, database_info):
         device["manufacturer"] = info["manufacturer"] or "Unknown"
         device["type"] = info["type"]
 
@@ -122,3 +131,12 @@ def enrich_devices(devices, device_type):
                 device["name"] = device["class_name"]
 
     return devices
+
+
+def collect_devices(device_type, scan, parse):
+    """Scan and enrich devices, distinguishing unreadable output from an empty list."""
+    raw_output = scan()
+    devices = parse(raw_output, strict=True)
+    if raw_output.strip() and not devices:
+        raise DeviceScanError("Could not read the device list from the command output.")
+    return enrich_devices(devices, device_type)

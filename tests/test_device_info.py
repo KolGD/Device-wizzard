@@ -80,6 +80,20 @@ class DeviceInfoTests(unittest.TestCase):
         self.assertEqual(info["manufacturer"], "Example manufacturer")
         self.assertEqual(info["name"], "Example model")
 
+    def test_batch_lookup_reads_once_and_sees_database_changes_on_next_scan(self):
+        ids = ["9999:abcd", "1234:5678", "1234:abcd", "1234:5678"]
+        with patch.object(device_info, "_read_database", wraps=device_info._read_database) as read:
+            first_scan = device_info.get_devices_info(ids, "PCI")
+        read.assert_called_once()
+        self.assertEqual([info["name"] for info in first_scan], [
+            "Belongs to another vendor", "Example model", "Unknown", "Example model",
+        ])
+        self.assertEqual(first_scan[2]["manufacturer"], "Example manufacturer")
+
+        self.database.write_text("1234  Example manufacturer\n\t5678  Updated model\n", encoding="utf-8")
+        second_scan = device_info.get_devices_info(ids, "PCI")
+        self.assertEqual(second_scan[1]["name"], "Updated model")
+
 
 if __name__ == "__main__":
     unittest.main()

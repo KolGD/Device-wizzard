@@ -5,9 +5,9 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, GLib, Gtk, Pango
+from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
 
-from core.device_parser import enrich_devices, parse_pci_devices, parse_usb_devices
+from core.device_parser import collect_devices, parse_pci_devices, parse_usb_devices
 from core.device_scanner import DeviceScanError, scan_pci_devices, scan_usb_devices
 
 
@@ -40,40 +40,63 @@ class MainWindow(Adw.ApplicationWindow):
         super().__init__(**kwargs)
         self.set_title("Device Wizard")
         self.set_default_size(1140, 760)
+        self.set_size_request(320, 360)
 
         self.devices = []
         self.last_scan = {}
+        self.scan_errors = {}
         self.filter_type = "All"
         self.selected_device = None
 
+        self.scan_action = Gio.SimpleAction.new("scan", None)
+        self.scan_action.connect("activate", self.start_scan)
+        self.add_action(self.scan_action)
+        search_action = Gio.SimpleAction.new("search", None)
+        search_action.connect("activate", self.focus_search)
+        self.add_action(search_action)
+
+        self.split_view = Adw.NavigationSplitView(
+            vexpand=True, sidebar_width_fraction=0.55, min_sidebar_width=280, max_sidebar_width=700
+        )
+        self.split_view.set_sidebar(self.make_page("Device Wizard", self.build_device_list(), scan=True))
+        self.split_view.set_content(self.make_page("Device details", self.build_inspector()))
+        breakpoint = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 700sp"))
+        breakpoint.add_setter(self.split_view, "collapsed", GObject.Value(bool, True))
+        self.add_breakpoint(breakpoint)
+
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        root.append(self.build_header())
+        root.append(self.split_view)
+        root.append(Gtk.Separator())
+        root.append(self.build_status_bar())
+        self.set_content(root)
+        self.start_scan()
 
-        panels = Gtk.Box(vexpand=True)
-        panels.append(self.build_device_list())
-        panels.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
-        panels.append(self.build_inspector())
-        root.append(panels)
+    def build_status_bar(self):
+        footer = Gtk.Box(spacing=8)
+        footer.set_margin_start(16)
+        footer.set_margin_end(16)
+        footer.set_margin_top(8)
+        footer.set_margin_bottom(8)
 
+        self.scan_spinner = Gtk.Spinner(visible=False)
+        footer.append(self.scan_spinner)
         self.status = label("Preparing scan…", "dim-label")
         self.status.set_wrap(True)
-        self.status.set_margin_start(16)
-        self.status.set_margin_end(16)
-        self.status.set_margin_top(8)
-        self.status.set_margin_bottom(8)
-        root.append(Gtk.Separator())
-        root.append(self.status)
-        self.set_content(root)
-        self.on_scan_clicked(self.scan_button)
+        self.status.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        footer.append(self.status)
+        return footer
 
-    def build_header(self):
+    def make_page(self, title, content, *, scan=False):
         header = Adw.HeaderBar()
-        header.set_title_widget(Adw.WindowTitle(title="Device Wizard"))
+        if scan:
+            self.scan_button = Gtk.Button(label="Scan Devices", action_name="win.scan")
+            self.scan_button.set_tooltip_text("Scan devices (F5)")
+            header.pack_start(self.scan_button)
 
-        self.scan_button = Gtk.Button(label="Scan Devices")
-        self.scan_button.connect("clicked", self.on_scan_clicked)
-        header.pack_start(self.scan_button)
-        return header
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(header)
+        toolbar.set_content(content)
+        return Adw.NavigationPage.new(toolbar, title)
 
     def build_device_list(self):
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, hexpand=True)
@@ -82,8 +105,10 @@ class MainWindow(Adw.ApplicationWindow):
         panel.set_margin_start(16)
         panel.set_margin_end(16)
 
-        self.search = Gtk.SearchEntry(placeholder_text="Search by name, ID, or driver")
+        self.search = Gtk.SearchEntry(placeholder_text="Search devices")
+        self.search.set_tooltip_text("Search by name, ID, or driver (Ctrl+F)")
         self.search.connect("search-changed", self.refresh_list)
+        self.search.connect("activate", self.open_selected_device)
         panel.append(self.search)
 
         filters = Gtk.Box(halign=Gtk.Align.START)
@@ -102,9 +127,13 @@ class MainWindow(Adw.ApplicationWindow):
         self.device_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
         self.device_list.add_css_class("boxed-list")
         self.device_list.connect("row-selected", self.on_device_selected)
+        self.device_list.connect("row-activated", self.open_device)
 
         self.empty_list = label("Run a scan to find devices.", "dim-label")
         self.empty_list.set_wrap(True)
+        self.empty_list.set_justify(Gtk.Justification.CENTER)
+        self.empty_list.set_xalign(0.5)
+        self.empty_list.set_margin_top(32)
         self.device_list.set_placeholder(self.empty_list)
 
         scroll = Gtk.ScrolledWindow(vexpand=True)
@@ -115,12 +144,10 @@ class MainWindow(Adw.ApplicationWindow):
 
     def build_inspector(self):
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        panel.set_size_request(300, -1)
         panel.set_margin_top(16)
         panel.set_margin_bottom(12)
         panel.set_margin_start(16)
         panel.set_margin_end(16)
-        panel.append(label("Device details", "heading"))
 
         self.detail_title = label("No device selected", "title-3")
         self.detail_title.set_width_chars(1)
@@ -133,11 +160,14 @@ class MainWindow(Adw.ApplicationWindow):
         self.detail_hint.set_wrap(True)
         panel.append(self.detail_hint)
 
+        self.detail_values = self.detail_rows()
+        self.detail_values.set_visible(False)
+        panel.append(self.detail_values)
+
         scroll = Gtk.ScrolledWindow(vexpand=True)
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_child(self.detail_rows())
-        panel.append(scroll)
-        return panel
+        scroll.set_child(panel)
+        return scroll
 
     def detail_rows(self):
         fields = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -169,10 +199,14 @@ class MainWindow(Adw.ApplicationWindow):
                 row.set_visible(False)
         return fields
 
-    def on_scan_clicked(self, button):
-        button.set_sensitive(False)
+    def start_scan(self, *_):
+        if not self.scan_action.get_enabled():
+            return
+        self.scan_action.set_enabled(False)
+        self.scan_spinner.set_visible(True)
+        self.scan_spinner.start()
         self.status.set_text("Scanning PCI and USB devices…")
-        self.empty_list.set_text("Scanning for devices…")
+        self.update_empty_list()
         Thread(target=self.scan_devices, daemon=True).start()
 
     def scan_devices(self):
@@ -183,7 +217,7 @@ class MainWindow(Adw.ApplicationWindow):
             ("USB", scan_usb_devices, parse_usb_devices),
         ):
             try:
-                scanned[kind] = enrich_devices(parse(scan()), kind)
+                scanned[kind] = collect_devices(kind, scan, parse)
             except DeviceScanError as error:
                 errors[kind] = str(error)
         GLib.idle_add(self.show_scan_result, scanned, errors)
@@ -220,8 +254,26 @@ class MainWindow(Adw.ApplicationWindow):
             lines.append(message)
 
         self.status.set_text("\n".join(lines))
-        self.scan_button.set_sensitive(True)
+        self.scan_errors = errors
+        self.scan_spinner.stop()
+        self.scan_spinner.set_visible(False)
+        self.scan_action.set_enabled(True)
         self.refresh_list()
+
+    def focus_search(self, *_):
+        if self.split_view.get_collapsed():
+            self.split_view.set_show_content(False)
+        self.search.grab_focus()
+
+    def open_selected_device(self, _search):
+        row = self.device_list.get_selected_row()
+        if row is not None:
+            self.open_device(self.device_list, row)
+
+    def open_device(self, device_list, row):
+        device_list.select_row(row)
+        if self.split_view.get_collapsed():
+            self.split_view.set_show_content(True)
 
     def on_filter_changed(self, button, kind):
         if button.get_active():
@@ -250,9 +302,26 @@ class MainWindow(Adw.ApplicationWindow):
                 matching_row = row
 
         if first_row is None:
-            message = "No matching devices." if self.devices or query else "No devices to display."
-            self.empty_list.set_text(message)
+            self.update_empty_list()
+        if selected_key and matching_row is None and self.split_view.get_collapsed():
+            self.split_view.set_show_content(False)
         self.device_list.select_row(matching_row or first_row)
+
+    def update_empty_list(self):
+        kind = self.filter_type
+        if not self.scan_action.get_enabled():
+            message = "Scanning for devices…"
+        elif kind in self.scan_errors and kind not in self.last_scan:
+            message = f"{kind} scan failed. Try scanning again."
+        elif not self.last_scan and self.scan_errors:
+            message = "Device scan failed. Try scanning again."
+        elif self.search.get_text().strip():
+            message = "No devices match your search."
+        elif kind != "All":
+            message = f"No {kind} devices found."
+        else:
+            message = "No devices found."
+        self.empty_list.set_text(message)
 
     def make_device_row(self, device):
         row = Gtk.ListBoxRow()
@@ -275,6 +344,7 @@ class MainWindow(Adw.ApplicationWindow):
     def on_device_selected(self, _list, row):
         self.selected_device = row.device if row else None
         self.detail_hint.set_visible(row is None)
+        self.detail_values.set_visible(row is not None)
         device = self.selected_device or {}
         self.optional_detail_rows["driver_version"].set_visible(row is not None)
         self.optional_detail_rows["class_name"].set_visible(bool(device.get("class_id")))

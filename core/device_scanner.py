@@ -21,7 +21,8 @@ def _run_scan(command):
         result = subprocess.run(
             command,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=SCAN_TIMEOUT,
             env=environment,
         )
